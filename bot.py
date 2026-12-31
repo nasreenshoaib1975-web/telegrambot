@@ -4,6 +4,7 @@ import logging
 import os
 import sqlite3
 import json
+from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
@@ -37,7 +38,7 @@ logging.basicConfig(level=logging.INFO)
 DB = "store.db"
 pending = {}
 checkout_pending = {}
-PAYMENT_JSON = "payment.json"
+PAYMENT_JSON = Path(__file__).resolve().parent / "payments.json"
 
 
 # ---------------- DATABASE ----------------

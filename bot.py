@@ -340,12 +340,8 @@ async def open_collection(callback: CallbackQuery):
         if product.get("active", True) is not True:
             continue
         try:
-            in_stock = int(product.get("stock", 0)) > 0
             price = float(product["price"])
         except (ValueError, TypeError, KeyError):
-            continue
-
-        if not in_stock:
             continue
 
         buttons.append([InlineKeyboardButton(
@@ -398,16 +394,13 @@ async def product_details(callback: CallbackQuery):
         await callback.answer("Product data is invalid.", show_alert=True)
         return
 
-    if stock <= 0:
-        await callback.answer("Product is out of stock.", show_alert=True)
-        return
-
     caption = (
         f"🛍 {product['name']}\n\n"
         f"{product.get('description', '')}\n\n"
         f"💵 Price: ${price:.2f}\n"
         f"🚚 Delivery: {product.get('delivery_time', 'To be confirmed')}\n"
-        f"📦 Stock: {stock}"
+        f"📦 Available stock: {stock}"
+        + ("\n⚠️ Out of stock — orders are still accepted; delivery may take longer." if stock <= 0 else "")
     )
 
     image = str(product.get("image", "")).strip()
@@ -452,8 +445,8 @@ async def buy_product(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Could not load product.", show_alert=True)
         return
 
-    if not product or int(product.get("stock", 0)) <= 0:
-        await callback.answer("Product is unavailable or out of stock.", show_alert=True)
+    if not product:
+        await callback.answer("Product is unavailable.", show_alert=True)
         return
 
     await state.clear()
@@ -464,7 +457,8 @@ async def buy_product(callback: CallbackQuery, state: FSMContext):
         f"Unit price: ${float(product['price']):.2f}\n"
         f"Available stock: {int(product.get('stock', 0))}\n\n"
         "How many units would you like to order?\n"
-        "Send a quantity (for example: 3)."
+        "Send a quantity (for example: 3).\n\n"
+        "You can order more than the available stock. If your quantity exceeds stock, delivery may take additional time."
     )
     await callback.answer()
 
@@ -489,9 +483,7 @@ async def receive_quantity(message: Message, state: FSMContext):
         return
 
     stock = int(product.get("stock", 0))
-    if quantity > stock:
-        await message.answer(f"Only {stock} unit(s) are currently available. Please enter a smaller quantity.")
-        return
+    stock_shortage = max(quantity - stock, 0)
 
     unit_price = float(product["price"])
     subtotal = round(unit_price * quantity, 2)
@@ -516,7 +508,12 @@ async def receive_quantity(message: Message, state: FSMContext):
         "Extra fees: $0.00\n"
         "━━━━━━━━━━━━━━\n"
         f"TOTAL: ${subtotal:.2f} USD\n\n"
-        "Select your payment method:",
+        + (
+            f"⚠️ STOCK NOTICE\nYour requested quantity ({quantity}) is higher than our available stock ({stock}). "
+            "Your order has been accepted, but delivery may take additional time while we arrange the remaining quantity.\n\n"
+            if stock_shortage > 0 else ""
+        )
+        + "Select your payment method:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
     )
 
@@ -614,6 +611,14 @@ async def receive_proof(message: Message):
         return
 
     order = dict(row)
+    current_product = get_product(order.get("product_id")) or {}
+    current_stock = int(current_product.get("stock", 0))
+    stock_shortage = max(int(order.get("quantity", 1)) - current_stock, 0)
+    stock_admin_note = (
+        f"\n⚠️ STOCK SHORTAGE: requested {order.get('quantity', 1)}, currently available {current_stock}. "
+        f"Arrange {stock_shortage} additional unit(s); delivery may take longer."
+        if stock_shortage > 0 else "\nStock check: sufficient at current listing."
+    )
 
     update_order(
         order["id"],
@@ -638,7 +643,8 @@ async def receive_proof(message: Message):
             f"Unit price: ${order['price']:.2f}\n"
             f"Total: ${order.get('total', order['price']):.2f}\n"
             f"Coin: {order['coin']}\n"
-            f"Customer ID: {order['user_id']}",
+            f"Customer ID: {order['user_id']}"
+            f"{stock_admin_note}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [
                     InlineKeyboardButton(
@@ -683,6 +689,10 @@ async def approve(callback: CallbackQuery):
         await callback.answer("Order is no longer pending.", show_alert=True)
         return
 
+    current_product = get_product(order.get("product_id")) or {}
+    current_stock = int(current_product.get("stock", 0))
+    quantity = int(order.get("quantity", 1))
+    stock_shortage = max(quantity - current_stock, 0)
     update_order(order_id, "paid")
 
     try:
@@ -691,7 +701,12 @@ async def approve(callback: CallbackQuery):
             f"✅ PAYMENT APPROVED\n\n"
             f"Order ID: {order_id}\n"
             "Your payment has been verified.\n"
-            "Your product is now being prepared.",
+            "Your product is now being prepared."
+            + (
+                f"\n\n⚠️ Stock notice: Your requested quantity ({quantity}) is higher than our current available stock ({current_stock}). "
+                "Delivery may take additional time while we arrange the remaining quantity."
+                if stock_shortage > 0 else ""
+            ),
         )
     except Exception as exc:
         print(f"Could not notify customer for {order_id}: {exc}")

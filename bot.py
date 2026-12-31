@@ -114,6 +114,8 @@ def init_db():
                 product_id TEXT NOT NULL,
                 product_name TEXT NOT NULL,
                 price REAL NOT NULL,
+                quantity INTEGER NOT NULL DEFAULT 1,
+                total REAL NOT NULL DEFAULT 0,
                 coin TEXT DEFAULT '',
                 status TEXT NOT NULL,
                 proof_message_id INTEGER,
@@ -121,26 +123,28 @@ def init_db():
                 created_at TEXT NOT NULL
             )
         """)
+        # Migrate databases created by earlier versions of this bot.
+        columns = {row[1] for row in con.execute("PRAGMA table_info(orders)").fetchall()}
+        if "quantity" not in columns:
+            con.execute("ALTER TABLE orders ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1")
+        if "total" not in columns:
+            con.execute("ALTER TABLE orders ADD COLUMN total REAL NOT NULL DEFAULT 0")
+            con.execute("UPDATE orders SET total = price WHERE total = 0")
 
 
-def create_order(user_id, product):
+def create_order(user_id, product, quantity):
     order_id = uuid.uuid4().hex[:10].upper()
+    unit_price = float(product["price"])
+    total = round(unit_price * quantity, 2)
     with db() as con:
         con.execute("""
             INSERT INTO orders (
-                id, user_id, product_id, product_name, price, coin,
+                id, user_id, product_id, product_name, price, quantity, total, coin,
                 status, proof_message_id, proof_chat_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            order_id,
-            user_id,
-            str(product["id"]),
-            str(product["name"]),
-            float(product["price"]),
-            "",
-            "selecting_payment",
-            None,
-            None,
+            order_id, user_id, str(product["id"]), str(product["name"]),
+            unit_price, quantity, total, "", "selecting_payment", None, None,
             datetime.now(timezone.utc).isoformat(),
         ))
     return order_id
@@ -201,7 +205,7 @@ def user_orders(user_id):
 def home_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
-            text="🛒 View Products", callback_data="products"
+            text="🛍 View Products", callback_data="products"
         )],
         [
             InlineKeyboardButton(
@@ -307,7 +311,7 @@ async def show_collections(callback: CallbackQuery):
     )])
 
     await callback.message.answer(
-        "🎉 OUR COLLECTIONS\n\nSelect a collection:",
+        "🛍 OUR COLLECTIONS\n\nSelect a collection:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
     )
     await callback.answer()
@@ -345,7 +349,7 @@ async def open_collection(callback: CallbackQuery):
             continue
 
         buttons.append([InlineKeyboardButton(
-            text=f"👉 {product['name']} - ${price:.2f}",
+            text=f"🛍 {product['name']} - ${price:.2f}",
             callback_data=f"product:{product['id']}",
         )])
 
@@ -399,7 +403,7 @@ async def product_details(callback: CallbackQuery):
         return
 
     caption = (
-        f"✨ {product['name']}\n\n"
+        f"🛍 {product['name']}\n\n"
         f"{product.get('description', '')}\n\n"
         f"💵 Price: ${price:.2f}\n"
         f"🚚 Delivery: {product.get('delivery_time', 'To be confirmed')}\n"
@@ -434,10 +438,13 @@ async def product_details(callback: CallbackQuery):
 # BUY PRODUCT / CRYPTO PAYMENT
 # --------------------------------------------------
 
-@dp.callback_query(F.data.startswith("buy:"))
-async def buy_product(callback: CallbackQuery):
-    product_id = callback.data.split(":", 1)[1]
+class OrderState(StatesGroup):
+    waiting_for_quantity = State()
 
+
+@dp.callback_query(F.data.startswith("buy:"))
+async def buy_product(callback: CallbackQuery, state: FSMContext):
+    product_id = callback.data.split(":", 1)[1]
     try:
         product = get_product(product_id)
     except Exception as exc:
@@ -449,40 +456,69 @@ async def buy_product(callback: CallbackQuery):
         await callback.answer("Product is unavailable or out of stock.", show_alert=True)
         return
 
-    order_id = create_order(callback.from_user.id, product)
-
-    buttons = [
-        [InlineKeyboardButton(
-            text="USDT TRC20",
-            callback_data=f"pay:{order_id}:USDT_TRC20",
-        )],
-        [InlineKeyboardButton(
-            text="USDT BEP20",
-            callback_data=f"pay:{order_id}:USDT_BEP20",
-        )],
-        [InlineKeyboardButton(
-            text="Bitcoin (BTC)",
-            callback_data=f"pay:{order_id}:BTC",
-        )],
-        [InlineKeyboardButton(
-            text="Ethereum (ETH)",
-            callback_data=f"pay:{order_id}:ETH",
-        )],
-        [InlineKeyboardButton(
-            text="⬅️ Main Menu",
-            callback_data="home",
-        )],
-    ]
-
+    await state.clear()
+    await state.set_state(OrderState.waiting_for_quantity)
+    await state.update_data(product_id=product_id)
     await callback.message.answer(
-        f"✅ Order created!\n\n"
-        f"Order ID: {order_id}\n"
-        f"Product: {product['name']}\n"
-        f"Amount: ${float(product['price']):.2f}\n\n"
-        f"Select your payment method:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        f"🛒 {product['name']}\n"
+        f"Unit price: ${float(product['price']):.2f}\n"
+        f"Available stock: {int(product.get('stock', 0))}\n\n"
+        "How many units would you like to order?\n"
+        "Send a quantity (for example: 3)."
     )
     await callback.answer()
+
+
+@dp.message(OrderState.waiting_for_quantity)
+async def receive_quantity(message: Message, state: FSMContext):
+    raw_quantity = (message.text or "").strip()
+    if not raw_quantity.isdigit():
+        await message.answer("Please enter a valid whole number, for example: 3.")
+        return
+
+    quantity = int(raw_quantity)
+    if quantity < 1:
+        await message.answer("Quantity must be at least 1. Please try again.")
+        return
+
+    data = await state.get_data()
+    product = get_product(data.get("product_id"))
+    if not product:
+        await state.clear()
+        await message.answer("Sorry, this product is no longer available. Please select it again.")
+        return
+
+    stock = int(product.get("stock", 0))
+    if quantity > stock:
+        await message.answer(f"Only {stock} unit(s) are currently available. Please enter a smaller quantity.")
+        return
+
+    unit_price = float(product["price"])
+    subtotal = round(unit_price * quantity, 2)
+    order_id = create_order(message.from_user.id, product, quantity)
+    await state.clear()
+
+    buttons = [
+        [InlineKeyboardButton(text="USDT TRC20", callback_data=f"pay:{order_id}:USDT_TRC20")],
+        [InlineKeyboardButton(text="USDT BEP20", callback_data=f"pay:{order_id}:USDT_BEP20")],
+        [InlineKeyboardButton(text="Bitcoin (BTC)", callback_data=f"pay:{order_id}:BTC")],
+        [InlineKeyboardButton(text="Ethereum (ETH)", callback_data=f"pay:{order_id}:ETH")],
+        [InlineKeyboardButton(text="⬅️ Main Menu", callback_data="home")],
+    ]
+
+    await message.answer(
+        "🧾 ORDER INVOICE\n\n"
+        f"Order ID: {order_id}\n"
+        f"Product: {product['name']}\n"
+        f"Unit price: ${unit_price:.2f}\n"
+        f"Quantity: {quantity}\n"
+        f"Subtotal: ${subtotal:.2f} USD\n"
+        "Extra fees: $0.00\n"
+        "━━━━━━━━━━━━━━\n"
+        f"TOTAL: ${subtotal:.2f} USD\n\n"
+        "Select your payment method:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+    )
 
 
 @dp.callback_query(F.data.startswith("pay:"))
@@ -523,7 +559,8 @@ async def payment(callback: CallbackQuery):
     await callback.message.answer(
         f"💳 PAYMENT INSTRUCTIONS\n\n"
         f"Order ID: {order_id}\n"
-        f"Amount: ${order['price']:.2f} USD\n"
+        f"Quantity: {order.get('quantity', 1)}\n"
+        f"Total: ${order.get('total', order['price']):.2f} USD\n"
         f"Coin: {coin}\n\n"
         f"Wallet address:\n<code>{address}</code>\n\n"
         "Send the exact payment amount after confirming the exchange rate "
@@ -597,7 +634,9 @@ async def receive_proof(message: Message):
             f"🔔 NEW PAYMENT PROOF\n\n"
             f"Order: {order['id']}\n"
             f"Product: {order['product_name']}\n"
-            f"Amount: ${order['price']:.2f}\n"
+            f"Quantity: {order.get('quantity', 1)}\n"
+            f"Unit price: ${order['price']:.2f}\n"
+            f"Total: ${order.get('total', order['price']):.2f}\n"
             f"Coin: {order['coin']}\n"
             f"Customer ID: {order['user_id']}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -706,7 +745,8 @@ async def customer_orders(callback: CallbackQuery):
             text += (
                 f"Order: {order['id']}\n"
                 f"Product: {order['product_name']}\n"
-                f"Amount: ${order['price']:.2f}\n"
+                f"Quantity: {order.get('quantity', 1)}\n"
+                f"Total: ${order.get('total', order['price']):.2f}\n"
                 f"Status: {order['status'].replace('_', ' ').title()}\n\n"
             )
 
@@ -735,11 +775,12 @@ async def how(callback: CallbackQuery):
         "ℹ️ HOW TO ORDER\n\n"
         "1. Browse collections.\n"
         "2. Select your product.\n"
-        "3. Choose a cryptocurrency.\n"
-        "4. Send payment to the displayed address.\n"
-        "5. Upload payment proof.\n"
-        "6. Wait for admin verification.\n"
-        "7. Receive your product after approval.",
+        "3. Enter the quantity you want.\n"
+        "4. Review your invoice and total amount.\n"
+        "5. Choose a cryptocurrency.\n"
+        "6. Send payment to the displayed address.\n"
+        "7. Upload payment proof and wait for admin verification.\n"
+        "8. Receive your product after approval.",
         reply_markup=back_keyboard(),
     )
     await callback.answer()
@@ -801,7 +842,8 @@ async def admin_orders_callback(callback: CallbackQuery):
                 f"Order: {row['id']}\n"
                 f"Customer: {row['user_id']}\n"
                 f"Product: {row['product_name']}\n"
-                f"Amount: ${row['price']:.2f}\n"
+                f"Quantity: {row.get('quantity', 1)}\n"
+                f"Total: ${row.get('total', row['price']):.2f}\n"
                 f"Status: {row['status']}"
             )
     await callback.answer()
@@ -831,7 +873,8 @@ async def admin_orders(message: Message):
             f"Order: {row['id']}\n"
             f"Customer: {row['user_id']}\n"
             f"Product: {row['product_name']}\n"
-            f"Amount: ${row['price']:.2f}\n"
+            f"Quantity: {row.get('quantity', 1)}\n"
+            f"Total: ${row.get('total', row['price']):.2f}\n"
             f"Status: {row['status']}"
         )
 
@@ -904,7 +947,8 @@ async def send_delivery(message: Message, state: FSMContext):
     await message.answer(
         f"✅ PRODUCT DELIVERED SUCCESSFULLY!\n\n"
         f"Customer has received the delivery.\n"
-        f"Order: {order_id}",
+        f"Order: {order_id}\n"
+        f"Quantity: {order.get('quantity', 1)}",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(
                 text="🏠 Back to Admin Menu",

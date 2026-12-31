@@ -19,6 +19,10 @@ load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN")
 ADMIN_RAW = os.getenv("ADMIN_ID", "").strip()
 SUPPORT = os.getenv("SUPPORT_USERNAME", "")
+PAYMENT_INSTRUCTIONS = os.getenv(
+    "PAYMENT_INSTRUCTIONS",
+    "Please contact store support for payment instructions."
+)
 
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN is missing")
@@ -35,6 +39,7 @@ logging.basicConfig(level=logging.INFO)
 
 DB = "store.db"
 pending = {}
+awaiting_proof = {}
 
 
 # ---------------- DATABASE ----------------
@@ -66,6 +71,24 @@ def init_db():
                 image TEXT DEFAULT '',
                 FOREIGN KEY(category_id)
                 REFERENCES categories(id) ON DELETE CASCADE
+            )
+        """)
+
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                username TEXT DEFAULT '',
+                customer_name TEXT NOT NULL,
+                product_id INTEGER,
+                product_name TEXT NOT NULL,
+                quantity INTEGER NOT NULL DEFAULT 1,
+                unit_price REAL NOT NULL,
+                total REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'awaiting_payment',
+                payment_proof_file_id TEXT DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(product_id) REFERENCES products(id) ON DELETE SET NULL
             )
         """)
 
@@ -288,6 +311,10 @@ async def product_details(call: CallbackQuery):
 
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
+            text="🛒 Buy Now",
+            callback_data=f"buy:{pid}"
+        )],
+        [InlineKeyboardButton(
             text="📩 Ask About This Product",
             callback_data=f"enquire:{pid}"
         )],
@@ -310,6 +337,158 @@ async def product_details(call: CallbackQuery):
         )
 
     await call.answer()
+
+
+# ---------------- MANUAL CHECKOUT & ORDERS ----------------
+
+@dp.callback_query(F.data.startswith("buy:"))
+async def buy_product(call: CallbackQuery):
+    pid = int(call.data.split(":", 1)[1])
+    p = get_product(pid)
+
+    if not p or (p["stock"] is not None and p["stock"] <= 0):
+        await call.answer("Sorry, this product is out of stock.", show_alert=True)
+        return
+
+    username = f"@{call.from_user.username}" if call.from_user.username else "No username"
+    with db() as con:
+        cur = con.execute(
+            "INSERT INTO orders (user_id, username, customer_name, product_id, product_name, quantity, unit_price, total) "
+            "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+            (call.from_user.id, username, call.from_user.full_name, pid, p["name"], p["price"], p["price"])
+        )
+        order_id = cur.lastrowid
+
+    awaiting_proof[call.from_user.id] = order_id
+    text = (
+        f"🧾 CHECKOUT — Order #{order_id}\n\n"
+        f"Product: {p['name']}\n"
+        f"Quantity: 1\n"
+        f"Total: ${p['price']:.2f} USD\n\n"
+        "💳 MANUAL PAYMENT INSTRUCTIONS\n"
+        f"{PAYMENT_INSTRUCTIONS}\n\n"
+        "After making the payment, send a clear screenshot/photo of your payment receipt here. "
+        "Your order will be confirmed after the admin verifies the payment.\n\n"
+        "To cancel this pending checkout, send /cancelorder."
+    )
+    await call.message.answer(text)
+    await call.answer("Order created")
+
+
+@dp.message(Command("cancelorder"))
+async def cancel_order(message: Message):
+    order_id = awaiting_proof.pop(message.from_user.id, None)
+    if not order_id:
+        await message.answer("You don't have a checkout awaiting payment proof.")
+        return
+    with db() as con:
+        con.execute(
+            "UPDATE orders SET status='cancelled' WHERE id=? AND user_id=? AND status='awaiting_payment'",
+            (order_id, message.from_user.id)
+        )
+    await message.answer(f"Order #{order_id} cancelled.")
+
+
+@dp.message(F.photo)
+async def receive_payment_proof(message: Message):
+    order_id = awaiting_proof.get(message.from_user.id)
+    if not order_id:
+        return
+
+    proof_id = message.photo[-1].file_id
+    with db() as con:
+        order = con.execute(
+            "SELECT * FROM orders WHERE id=? AND user_id=? AND status='awaiting_payment'",
+            (order_id, message.from_user.id)
+        ).fetchone()
+        if not order:
+            awaiting_proof.pop(message.from_user.id, None)
+            await message.answer("This order is no longer awaiting payment proof. Please contact support.")
+            return
+        con.execute(
+            "UPDATE orders SET payment_proof_file_id=?, status='proof_submitted' WHERE id=?",
+            (proof_id, order_id)
+        )
+
+    awaiting_proof.pop(message.from_user.id, None)
+    admin_keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Approve & mark paid", callback_data=f"orderapprove:{order_id}")],
+        [InlineKeyboardButton(text="❌ Reject proof", callback_data=f"orderreject:{order_id}")]
+    ])
+    await bot.send_photo(
+        ADMIN_ID, proof_id,
+        caption=(
+            f"💳 PAYMENT PROOF — Order #{order_id}\n\n"
+            f"Product: {order['product_name']}\n"
+            f"Total: ${order['total']:.2f} USD\n"
+            f"Customer: {order['customer_name']}\n"
+            f"Username: {order['username']}\n"
+            f"Customer ID: {order['user_id']}\n\n"
+            "Verify the payment before approving. Stock will be reduced only after approval."
+        ),
+        reply_markup=admin_keyboard
+    )
+    await message.answer(
+        f"✅ Payment proof for order #{order_id} has been sent to the store admin. "
+        "Your order is pending verification."
+    )
+
+
+@dp.callback_query(F.data.startswith("orderapprove:"))
+async def approve_order(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        await call.answer("Access denied.", show_alert=True)
+        return
+    order_id = int(call.data.split(":", 1)[1])
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        order = con.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+        if not order or order["status"] != "proof_submitted":
+            await call.answer("Order is not awaiting approval.", show_alert=True)
+            return
+        product = con.execute("SELECT stock FROM products WHERE id=?", (order["product_id"],)).fetchone()
+        if product and product["stock"] is not None:
+            if product["stock"] < order["quantity"]:
+                await call.answer("Not enough stock to approve this order.", show_alert=True)
+                return
+            con.execute(
+                "UPDATE products SET stock=stock-? WHERE id=?",
+                (order["quantity"], order["product_id"])
+            )
+        con.execute("UPDATE orders SET status='paid' WHERE id=?", (order_id,))
+    await bot.send_message(
+        order["user_id"],
+        f"🎉 Your payment for order #{order_id} has been verified.\n"
+        f"Your order is confirmed!\n\n"
+        f"Product: {order['product_name']}\nTotal paid: ${order['total']:.2f} USD"
+    )
+    await call.message.edit_caption(
+        caption=f"✅ ORDER #{order_id} APPROVED / PAID\nProduct: {order['product_name']}\nTotal: ${order['total']:.2f} USD"
+    )
+    await call.answer("Order approved and stock updated.")
+
+
+@dp.callback_query(F.data.startswith("orderreject:"))
+async def reject_order(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        await call.answer("Access denied.", show_alert=True)
+        return
+    order_id = int(call.data.split(":", 1)[1])
+    with db() as con:
+        order = con.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+        if not order or order["status"] != "proof_submitted":
+            await call.answer("Order is not awaiting review.", show_alert=True)
+            return
+        con.execute("UPDATE orders SET status='rejected' WHERE id=?", (order_id,))
+    await bot.send_message(
+        order["user_id"],
+        f"❌ Payment proof for order #{order_id} could not be verified. "
+        "Please contact support or place a new order."
+    )
+    await call.message.edit_caption(
+        caption=f"❌ ORDER #{order_id} PAYMENT PROOF REJECTED\nProduct: {order['product_name']}"
+    )
+    await call.answer("Payment proof rejected.")
 
 
 # ---------------- ENQUIRY ----------------
@@ -337,6 +516,27 @@ async def enquire(call: CallbackQuery):
 
     await call.message.answer("✅ Your enquiry has been sent!")
     await call.answer()
+
+
+@dp.message(Command("orders"))
+async def list_orders(message: Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("Access denied.")
+        return
+    with db() as con:
+        rows = con.execute(
+            "SELECT id, product_name, total, status, customer_name FROM orders ORDER BY id DESC LIMIT 20"
+        ).fetchall()
+    if not rows:
+        await message.answer("No orders yet.")
+        return
+    lines = ["📋 RECENT ORDERS\n"]
+    for order in rows:
+        lines.append(
+            f"#{order['id']} | {order['product_name']} | ${order['total']:.2f} | "
+            f"{order['status']} | {order['customer_name']}"
+        )
+    await message.answer("\n".join(lines))
 
 
 # ---------------- SUPPORT & ABOUT ----------------

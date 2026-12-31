@@ -38,7 +38,7 @@ logging.basicConfig(level=logging.INFO)
 DB = "store.db"
 pending = {}
 checkout_pending = {}
-PAYMENT_JSON = Path(__file__).resolve().parent / "payment.json"
+PAYMENT_JSON = Path(__file__).resolve().parent / "payments.json"
 
 
 # ---------------- DATABASE ----------------

@@ -1,29 +1,29 @@
 [
   {
-    "id": "electronics",
-    "name": "Electronics",
-    "description": "Latest electronic gadgets",
+    "id": "cp",
+    "name": "ChargePoint Logins",
+    "description": "No replacement will be provided; we will only offer a replacement if you present very solid evidence.",
     "image": "",
     "active": true
   },
   {
-    "id": "accessories",
-    "name": "Accessories",
-    "description": "Premium accessories",
+    "id": "cc",
+    "name": "Credit/Debit Cards",
+    "description": "No replacement will be provided; we will only offer a replacement if you present very solid evidence.",
     "image": "",
     "active": true
   },
   {
-    "id": "watches",
-    "name": "Watches",
-    "description": "Premium watches collection",
+    "id": "bank",
+    "name": "Routing, Account Numbers",
+    "description": "No replacement will be provided; we will only offer a replacement if you present very solid evidence.",
     "image": "",
     "active": true
   },
   {
-    "id": "home-gadgets",
-    "name": "Home Gadgets",
-    "description": "Useful gadgets for your home",
+    "id": "zelle",
+    "name": "Zelle, CashApp, Chime Banks Logins",
+    "description": "No replacement will be provided; we will only offer a replacement if you present very solid evidence.",
     "image": "",
     "active": true
   }

@@ -1,23 +1,35 @@
-
 [
   {
-    "id": "P001",
-    "name": "Sample Product One",
-    "description": "Write your product description here.",
-    "price": 25.00,
-    "currency": "USD",
-    "delivery_time": "15-30 minutes",
+    "id": "product001",
+    "collection_id": "electronics",
+    "name": "Wireless Headphones",
+    "description": "Premium wireless headphones with clear sound.",
+    "price": 25,
+    "stock": 10,
+    "delivery_time": "Instant Delivery",
     "image": "",
-    "stock": 10
+    "active": true
   },
   {
-    "id": "P002",
-    "name": "Sample Product Two",
-    "description": "Write your second product description.",
-    "price": 40.00,
-    "currency": "USD",
-    "delivery_time": "1-3 hours",
+    "id": "product002",
+    "collection_id": "electronics",
+    "name": "Bluetooth Speaker",
+    "description": "Portable Bluetooth speaker with quality sound.",
+    "price": 35,
+    "stock": 15,
+    "delivery_time": "Instant Delivery",
     "image": "",
-    "stock": 5
+    "active": true
+  },
+  {
+    "id": "product003",
+    "collection_id": "accessories",
+    "name": "Premium Wallet",
+    "description": "Premium quality wallet.",
+    "price": 20,
+    "stock": 8,
+    "delivery_time": "Instant Delivery",
+    "image": "",
+    "active": true
   }
 ]

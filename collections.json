@@ -1,0 +1,30 @@
+[
+  {
+    "id": "electronics",
+    "name": "Electronics",
+    "description": "Latest electronic gadgets",
+    "image": "",
+    "active": true
+  },
+  {
+    "id": "accessories",
+    "name": "Accessories",
+    "description": "Premium accessories",
+    "image": "",
+    "active": true
+  },
+  {
+    "id": "watches",
+    "name": "Watches",
+    "description": "Premium watches collection",
+    "image": "",
+    "active": true
+  },
+  {
+    "id": "home-gadgets",
+    "name": "Home Gadgets",
+    "description": "Useful gadgets for your home",
+    "image": "",
+    "active": true
+  }
+]

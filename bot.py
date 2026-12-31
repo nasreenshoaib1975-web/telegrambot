@@ -7,8 +7,10 @@ import sqlite3
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
 from aiogram.types import (
-    Message, CallbackQuery,
-    InlineKeyboardMarkup, InlineKeyboardButton
+    Message,
+    CallbackQuery,
+    InlineKeyboardMarkup,
+    InlineKeyboardButton
 )
 from dotenv import load_dotenv
 
@@ -20,6 +22,7 @@ SUPPORT = os.getenv("SUPPORT_USERNAME", "")
 
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN is missing")
+
 if not ADMIN_RAW.isdigit():
     raise RuntimeError("ADMIN_ID must be numeric")
 
@@ -34,7 +37,8 @@ DB = "store.db"
 pending = {}
 
 
-# DATABASE
+# ---------------- DATABASE ----------------
+
 def db():
     con = sqlite3.connect(DB)
     con.row_factory = sqlite3.Row
@@ -50,6 +54,7 @@ def init_db():
                 name TEXT NOT NULL
             )
         """)
+
         con.execute("""
             CREATE TABLE IF NOT EXISTS products (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -63,6 +68,41 @@ def init_db():
                 REFERENCES categories(id) ON DELETE CASCADE
             )
         """)
+
+        # Migration: allow NULL stock in existing databases
+        columns = con.execute(
+            "PRAGMA table_info(products)"
+        ).fetchall()
+
+        stock_column = next(
+            (c for c in columns if c["name"] == "stock"),
+            None
+        )
+
+        if stock_column and stock_column["notnull"]:
+            con.execute("""
+                CREATE TABLE products_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    category_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    description TEXT DEFAULT '',
+                    price REAL NOT NULL,
+                    stock INTEGER DEFAULT 0,
+                    image TEXT DEFAULT '',
+                    FOREIGN KEY(category_id)
+                    REFERENCES categories(id) ON DELETE CASCADE
+                )
+            """)
+
+            con.execute("""
+                INSERT INTO products_new
+                (id, category_id, name, description, price, stock, image)
+                SELECT id, category_id, name, description, price, stock, image
+                FROM products
+            """)
+
+            con.execute("DROP TABLE products")
+            con.execute("ALTER TABLE products_new RENAME TO products")
 
 
 def categories():
@@ -88,95 +128,84 @@ def products(category_id=None):
 def get_product(pid):
     with db() as con:
         return con.execute(
-            "SELECT * FROM products WHERE id=?", (pid,)
+            "SELECT * FROM products WHERE id=?",
+            (pid,)
         ).fetchone()
 
 
-def is_admin(user_id):
-    return user_id == ADMIN_ID
+def is_admin(uid):
+    return uid == ADMIN_ID
 
 
-# KEYBOARDS
+# ---------------- KEYBOARDS ----------------
+
 def home_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(
-            text="🛍 SHOP", callback_data="shop"
-        )],
-        [InlineKeyboardButton(
-            text="💬 Support", callback_data="support"
-        )],
-        [InlineKeyboardButton(
-            text="ℹ️ About Us", callback_data="about"
-        )]
+        [InlineKeyboardButton(text="🛍 SHOP", callback_data="shop")],
+        [InlineKeyboardButton(text="💬 Support", callback_data="support")],
+        [InlineKeyboardButton(text="ℹ️ About Us", callback_data="about")]
     ])
 
 
 def back_home():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(
-            text="⬅️ Main Menu", callback_data="home"
-        )]
+        [InlineKeyboardButton(text="⬅️ Main Menu", callback_data="home")]
     ])
 
 
 def admin_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(
-            text="➕ Add Category", callback_data="addcat"
-        )],
-        [InlineKeyboardButton(
-            text="✏️ Edit Category", callback_data="editcat"
-        )],
-        [InlineKeyboardButton(
-            text="🗑 Delete Category", callback_data="deletecat"
-        )],
-        [InlineKeyboardButton(
-            text="➕ Add Product", callback_data="addprod"
-        )],
-        [InlineKeyboardButton(
-            text="✏️ Edit Product", callback_data="editprod"
-        )],
-        [InlineKeyboardButton(
-            text="🗑 Delete Product", callback_data="deleteprod"
-        )],
-        [InlineKeyboardButton(
-            text="🏠 Main Menu", callback_data="home"
-        )]
+        [InlineKeyboardButton(text="➕ Add Category", callback_data="addcat")],
+        [InlineKeyboardButton(text="✏️ Edit Category", callback_data="editcat")],
+        [InlineKeyboardButton(text="🗑 Delete Category", callback_data="deletecat")],
+        [InlineKeyboardButton(text="➕ Add Product", callback_data="addprod")],
+        [InlineKeyboardButton(text="✏️ Edit Product", callback_data="editprod")],
+        [InlineKeyboardButton(text="🗑 Delete Product", callback_data="deleteprod")],
+        [InlineKeyboardButton(text="🏠 Main Menu", callback_data="home")]
     ])
 
 
 def category_keyboard(action):
     rows = []
+
     for cat in categories():
-        rows.append([InlineKeyboardButton(
-            text=f"📁 {cat['name']}",
-            callback_data=f"{action}:{cat['id']}"
-        )])
+        rows.append([
+            InlineKeyboardButton(
+                text=f"📁 {cat['name']}",
+                callback_data=f"{action}:{cat['id']}"
+            )
+        ])
 
-    rows.append([InlineKeyboardButton(
-        text="⬅️ Admin Panel", callback_data="admin"
-    )])
+    rows.append([
+        InlineKeyboardButton(text="⬅️ Admin Panel", callback_data="admin")
+    ])
 
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def product_keyboard(category_id):
+def product_keyboard(cid):
     rows = []
-    for p in products(category_id):
-        if p["stock"] > 0:
-            rows.append([InlineKeyboardButton(
-                text=p["name"],
-                callback_data=f"product:{p['id']}"
-            )])
 
-    rows.append([InlineKeyboardButton(
-        text="⬅️ Categories", callback_data="shop"
-    )])
+    for p in products(cid):
+        # NULL stock means unspecified stock, so show product.
+        # Zero stock means unavailable, so hide product.
+        if p["stock"] is None or p["stock"] > 0:
+            rows.append([
+                InlineKeyboardButton(
+                    text=p["name"],
+                    callback_data=f"product:{p['id']}"
+                )
+            ])
+
+    rows.append([
+        InlineKeyboardButton(text="⬅️ Categories", callback_data="shop")
+    ])
 
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-# START
+# ---------------- CUSTOMER START ----------------
+
 @dp.message(CommandStart())
 async def start(message: Message):
     pending.pop(message.from_user.id, None)
@@ -190,6 +219,8 @@ async def start(message: Message):
 
 @dp.callback_query(F.data == "home")
 async def home(call: CallbackQuery):
+    pending.pop(call.from_user.id, None)
+
     await call.message.edit_text(
         "👋 WELCOME TO OUR STORE!\n\nSelect an option:",
         reply_markup=home_keyboard()
@@ -197,12 +228,11 @@ async def home(call: CallbackQuery):
     await call.answer()
 
 
-# CUSTOMER SHOP
+# ---------------- SHOP ----------------
+
 @dp.callback_query(F.data == "shop")
 async def shop(call: CallbackQuery):
-    cats = categories()
-
-    if not cats:
+    if not categories():
         await call.message.edit_text(
             "No categories available yet.",
             reply_markup=back_home()
@@ -219,9 +249,11 @@ async def shop(call: CallbackQuery):
 @dp.callback_query(F.data.startswith("cat:"))
 async def show_category(call: CallbackQuery):
     cid = int(call.data.split(":")[1])
+
     with db() as con:
         cat = con.execute(
-            "SELECT * FROM categories WHERE id=?", (cid,)
+            "SELECT * FROM categories WHERE id=?",
+            (cid,)
         ).fetchone()
 
     if not cat:
@@ -240,16 +272,19 @@ async def product_details(call: CallbackQuery):
     pid = int(call.data.split(":")[1])
     p = get_product(pid)
 
-    if not p or p["stock"] <= 0:
+    if not p or (p["stock"] is not None and p["stock"] <= 0):
         await call.answer("Product unavailable.", show_alert=True)
         return
 
     caption = (
         f"🛍 {p['name']}\n\n"
         f"{p['description']}\n\n"
-        f"💰 Price: ${p['price']:.2f}\n"
-        f"📦 Stock: {p['stock']}"
+        f"💰 Price: ${p['price']:.2f}"
     )
+
+    # Show stock only if admin entered a quantity
+    if p["stock"] is not None:
+        caption += f"\n📦 Stock: {p['stock']}"
 
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
@@ -264,16 +299,20 @@ async def product_details(call: CallbackQuery):
 
     if p["image"]:
         await call.message.answer_photo(
-            p["image"], caption=caption,
+            p["image"],
+            caption=caption,
             reply_markup=keyboard
         )
     else:
         await call.message.answer(
-            caption, reply_markup=keyboard
+            caption,
+            reply_markup=keyboard
         )
 
     await call.answer()
 
+
+# ---------------- ENQUIRY ----------------
 
 @dp.callback_query(F.data.startswith("enquire:"))
 async def enquire(call: CallbackQuery):
@@ -296,36 +335,34 @@ async def enquire(call: CallbackQuery):
         f"Customer ID: {user.id}"
     )
 
-    await call.message.answer(
-        "✅ Your enquiry has been sent!"
-    )
+    await call.message.answer("✅ Your enquiry has been sent!")
     await call.answer()
 
 
-# SUPPORT AND ABOUT
+# ---------------- SUPPORT & ABOUT ----------------
+
 @dp.callback_query(F.data == "support")
 async def support(call: CallbackQuery):
     text = "💬 Contact our support team."
+
     if SUPPORT:
         text += f"\n\nSupport: {SUPPORT}"
 
-    await call.message.edit_text(
-        text, reply_markup=back_home()
-    )
+    await call.message.edit_text(text, reply_markup=back_home())
     await call.answer()
 
 
 @dp.callback_query(F.data == "about")
 async def about(call: CallbackQuery):
     await call.message.edit_text(
-        "ℹ️ ABOUT OUR STORE\n\n"
-        "Welcome to our online store!",
+        "ℹ️ ABOUT OUR STORE\n\nWelcome to our online store!",
         reply_markup=back_home()
     )
     await call.answer()
 
 
-# ADMIN PANEL
+# ---------------- ADMIN PANEL ----------------
+
 @dp.message(Command("admin"))
 async def admin(message: Message):
     if not is_admin(message.from_user.id):
@@ -333,8 +370,9 @@ async def admin(message: Message):
         return
 
     pending.pop(message.from_user.id, None)
+
     await message.answer(
-        "👑 ADMIN PANEL\n\nManage your store below:",
+        "👑 ADMIN PANEL\n\nManage your store:",
         reply_markup=admin_keyboard()
     )
 
@@ -346,6 +384,7 @@ async def admin_menu(call: CallbackQuery):
         return
 
     pending.pop(call.from_user.id, None)
+
     await call.message.edit_text(
         "👑 ADMIN PANEL",
         reply_markup=admin_keyboard()
@@ -353,21 +392,28 @@ async def admin_menu(call: CallbackQuery):
     await call.answer()
 
 
-# ADD CATEGORY
+# ---------------- ADD CATEGORY ----------------
+
 @dp.callback_query(F.data == "addcat")
 async def add_category(call: CallbackQuery):
     if not is_admin(call.from_user.id):
         return
 
     pending[call.from_user.id] = {"step": "category_name"}
+
     await call.message.answer("Enter the new category name:")
     await call.answer()
 
 
-# EDIT CATEGORY
+# ---------------- EDIT CATEGORY ----------------
+
 @dp.callback_query(F.data == "editcat")
 async def edit_category_menu(call: CallbackQuery):
     if not is_admin(call.from_user.id):
+        return
+
+    if not categories():
+        await call.answer("No categories found.", show_alert=True)
         return
 
     await call.message.answer(
@@ -383,17 +429,25 @@ async def rename_category(call: CallbackQuery):
         return
 
     cid = int(call.data.split(":")[1])
+
     pending[call.from_user.id] = {
-        "step": "rename_category", "id": cid
+        "step": "rename_category",
+        "id": cid
     }
+
     await call.message.answer("Enter the new category name:")
     await call.answer()
 
 
-# DELETE CATEGORY
+# ---------------- DELETE CATEGORY ----------------
+
 @dp.callback_query(F.data == "deletecat")
 async def delete_category_menu(call: CallbackQuery):
     if not is_admin(call.from_user.id):
+        return
+
+    if not categories():
+        await call.answer("No categories found.", show_alert=True)
         return
 
     await call.message.answer(
@@ -409,6 +463,7 @@ async def delete_category(call: CallbackQuery):
         return
 
     cid = int(call.data.split(":")[1])
+
     with db() as con:
         con.execute("DELETE FROM categories WHERE id=?", (cid,))
 
@@ -416,20 +471,19 @@ async def delete_category(call: CallbackQuery):
     await call.answer()
 
 
-# ADD PRODUCT
+# ---------------- ADD PRODUCT ----------------
+
 @dp.callback_query(F.data == "addprod")
 async def add_product(call: CallbackQuery):
     if not is_admin(call.from_user.id):
         return
 
     if not categories():
-        await call.answer(
-            "Create a category first.", show_alert=True
-        )
+        await call.answer("Create a category first.", show_alert=True)
         return
 
     await call.message.answer(
-        "Select the product category:",
+        "Select product category:",
         reply_markup=category_keyboard("pickcat")
     )
     await call.answer()
@@ -441,6 +495,7 @@ async def pick_category(call: CallbackQuery):
         return
 
     cid = int(call.data.split(":")[1])
+
     pending[call.from_user.id] = {
         "step": "product_name",
         "category_id": cid
@@ -450,13 +505,19 @@ async def pick_category(call: CallbackQuery):
     await call.answer()
 
 
-# EDIT PRODUCT
+# ---------------- EDIT PRODUCT ----------------
+
 @dp.callback_query(F.data == "editprod")
 async def edit_product_menu(call: CallbackQuery):
     if not is_admin(call.from_user.id):
         return
 
     rows = products()
+
+    if not rows:
+        await call.answer("No products found.", show_alert=True)
+        return
+
     keyboard = [
         [InlineKeyboardButton(
             text=p["name"],
@@ -464,9 +525,10 @@ async def edit_product_menu(call: CallbackQuery):
         )]
         for p in rows
     ]
-    keyboard.append([InlineKeyboardButton(
-        text="⬅️ Admin Panel", callback_data="admin"
-    )])
+
+    keyboard.append([
+        InlineKeyboardButton(text="⬅️ Admin Panel", callback_data="admin")
+    ])
 
     await call.message.answer(
         "Select product to edit:",
@@ -488,28 +550,16 @@ async def edit_product_options(call: CallbackQuery):
         return
 
     buttons = [
-        [InlineKeyboardButton(
-            text="✏️ Name", callback_data=f"epfield:{pid}:name"
-        )],
-        [InlineKeyboardButton(
-            text="📝 Description", callback_data=f"epfield:{pid}:description"
-        )],
-        [InlineKeyboardButton(
-            text="💰 Price", callback_data=f"epfield:{pid}:price"
-        )],
-        [InlineKeyboardButton(
-            text="📦 Stock", callback_data=f"epfield:{pid}:stock"
-        )],
-        [InlineKeyboardButton(
-            text="🖼 Image", callback_data=f"epfield:{pid}:image"
-        )],
-        [InlineKeyboardButton(
-            text="⬅️ Admin Panel", callback_data="admin"
-        )]
+        [InlineKeyboardButton(text="✏️ Name", callback_data=f"epfield:{pid}:name")],
+        [InlineKeyboardButton(text="📝 Description", callback_data=f"epfield:{pid}:description")],
+        [InlineKeyboardButton(text="💰 Price", callback_data=f"epfield:{pid}:price")],
+        [InlineKeyboardButton(text="📦 Stock", callback_data=f"epfield:{pid}:stock")],
+        [InlineKeyboardButton(text="🖼 Image", callback_data=f"epfield:{pid}:image")],
+        [InlineKeyboardButton(text="⬅️ Admin Panel", callback_data="admin")]
     ]
 
     await call.message.answer(
-        f"Editing: {p['name']}\nSelect what to change:",
+        f"Editing: {p['name']}\n\nSelect what to change:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
     )
     await call.answer()
@@ -521,13 +571,18 @@ async def edit_product_field(call: CallbackQuery):
         return
 
     _, pid, field = call.data.split(":")
+
     prompts = {
         "name": "Enter new product name:",
         "description": "Enter new description:",
         "price": "Enter new price:",
-        "stock": "Enter new stock quantity:",
-        "image": "Send the new product photo:"
+        "stock": "Enter new stock quantity, or /skip to hide stock:",
+        "image": "Send new product photo or type /skip to remove image."
     }
+
+    if field not in prompts:
+        await call.answer("Invalid field.", show_alert=True)
+        return
 
     pending[call.from_user.id] = {
         "step": "edit_product",
@@ -539,13 +594,19 @@ async def edit_product_field(call: CallbackQuery):
     await call.answer()
 
 
-# DELETE PRODUCT
+# ---------------- DELETE PRODUCT ----------------
+
 @dp.callback_query(F.data == "deleteprod")
 async def delete_product_menu(call: CallbackQuery):
     if not is_admin(call.from_user.id):
         return
 
     rows = products()
+
+    if not rows:
+        await call.answer("No products found.", show_alert=True)
+        return
+
     keyboard = [
         [InlineKeyboardButton(
             text=f"🗑 {p['name']}",
@@ -553,9 +614,10 @@ async def delete_product_menu(call: CallbackQuery):
         )]
         for p in rows
     ]
-    keyboard.append([InlineKeyboardButton(
-        text="⬅️ Admin Panel", callback_data="admin"
-    )])
+
+    keyboard.append([
+        InlineKeyboardButton(text="⬅️ Admin Panel", callback_data="admin")
+    ])
 
     await call.message.answer(
         "Select product to delete:",
@@ -570,6 +632,7 @@ async def delete_product(call: CallbackQuery):
         return
 
     pid = int(call.data.split(":")[1])
+
     with db() as con:
         con.execute("DELETE FROM products WHERE id=?", (pid,))
 
@@ -577,7 +640,23 @@ async def delete_product(call: CallbackQuery):
     await call.answer()
 
 
-# ADMIN INPUT HANDLER
+# ---------------- CANCEL ----------------
+
+@dp.message(Command("cancel"))
+async def cancel(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+
+    pending.pop(message.from_user.id, None)
+
+    await message.answer(
+        "❌ Action cancelled.",
+        reply_markup=admin_keyboard()
+    )
+
+
+# ---------------- ADMIN INPUT ----------------
+
 @dp.message()
 async def admin_input(message: Message):
     uid = message.from_user.id
@@ -588,9 +667,53 @@ async def admin_input(message: Message):
     task = pending[uid]
     step = task["step"]
 
+    # ADD OR EDIT IMAGE
     if step == "product_image" or (
         step == "edit_product" and task["field"] == "image"
     ):
+
+        if message.text and message.text.strip().lower() == "/skip":
+
+            if step == "product_image":
+                data = task["data"]
+
+                with db() as con:
+                    con.execute("""
+                        INSERT INTO products
+                        (category_id, name, description, price, stock, image)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                    """, (
+                        data["category_id"],
+                        data["name"],
+                        data["description"],
+                        data["price"],
+                        data["stock"],
+                        ""
+                    ))
+
+                pending.pop(uid, None)
+
+                await message.answer(
+                    "✅ Product added successfully without image!",
+                    reply_markup=admin_keyboard()
+                )
+
+            else:
+                with db() as con:
+                    con.execute(
+                        "UPDATE products SET image='' WHERE id=?",
+                        (task["id"],)
+                    )
+
+                pending.pop(uid, None)
+
+                await message.answer(
+                    "✅ Product image removed!",
+                    reply_markup=admin_keyboard()
+                )
+
+            return
+
         if not message.photo:
             await message.answer(
                 "Please send a photo, or type /skip."
@@ -601,16 +724,21 @@ async def admin_input(message: Message):
 
         if step == "product_image":
             data = task["data"]
+
             with db() as con:
                 con.execute("""
                     INSERT INTO products
-                    (category_id,name,description,price,stock,image)
-                    VALUES (?,?,?,?,?,?)
+                    (category_id, name, description, price, stock, image)
+                    VALUES (?, ?, ?, ?, ?, ?)
                 """, (
-                    data["category_id"], data["name"],
-                    data["description"], data["price"],
-                    data["stock"], image_id
+                    data["category_id"],
+                    data["name"],
+                    data["description"],
+                    data["price"],
+                    data["stock"],
+                    image_id
                 ))
+
         else:
             with db() as con:
                 con.execute(
@@ -619,6 +747,7 @@ async def admin_input(message: Message):
                 )
 
         pending.pop(uid, None)
+
         await message.answer(
             "✅ Product saved successfully!",
             reply_markup=admin_keyboard()
@@ -631,143 +760,158 @@ async def admin_input(message: Message):
 
     value = message.text.strip()
 
-    if value == "/skip":
-        if step == "product_image":
-            data = task["data"]
-            with db() as con:
-                con.execute("""
-                    INSERT INTO products
-                    (category_id,name,description,price,stock)
-                    VALUES (?,?,?,?,?)
-                """, (
-                    data["category_id"], data["name"],
-                    data["description"], data["price"],
-                    data["stock"]
-                ))
-            pending.pop(uid, None)
-            await message.answer(
-                "✅ Product added without an image!",
-                reply_markup=admin_keyboard()
-            )
-        else:
-            await message.answer("Skip is not available here.")
-        return
-
+    # ADD CATEGORY
     if step == "category_name":
         with db() as con:
             con.execute(
-                "INSERT INTO categories (name) VALUES (?)", (value,)
+                "INSERT INTO categories (name) VALUES (?)",
+                (value,)
             )
+
         pending.pop(uid, None)
+
         await message.answer(
             "✅ Category created!",
             reply_markup=admin_keyboard()
         )
 
+    # RENAME CATEGORY
     elif step == "rename_category":
         with db() as con:
             con.execute(
                 "UPDATE categories SET name=? WHERE id=?",
                 (value, task["id"])
             )
+
         pending.pop(uid, None)
+
         await message.answer(
             "✅ Category renamed!",
             reply_markup=admin_keyboard()
         )
 
+    # PRODUCT NAME
     elif step == "product_name":
         task["data"] = {
             "category_id": task["category_id"],
             "name": value
         }
         task["step"] = "product_description"
+
         await message.answer("Enter product description:")
 
+    # PRODUCT DESCRIPTION
     elif step == "product_description":
         task["data"]["description"] = value
         task["step"] = "product_price"
+
         await message.answer("Enter product price (e.g. 15.99):")
 
+    # PRODUCT PRICE
     elif step == "product_price":
         try:
             price = float(value)
+
             if price < 0:
                 raise ValueError
+
         except ValueError:
             await message.answer("Enter a valid positive price.")
             return
 
         task["data"]["price"] = price
         task["step"] = "product_stock"
-        await message.answer("Enter stock quantity:")
 
+        await message.answer(
+            "Enter stock quantity, or type /skip to hide stock:"
+        )
+
+    # PRODUCT STOCK
     elif step == "product_stock":
-        try:
-            stock = int(value)
-            if stock < 0:
-                raise ValueError
-        except ValueError:
-            await message.answer("Enter a valid stock number.")
-            return
+        if value.lower() == "/skip":
+            stock = None
+        else:
+            try:
+                stock = int(value)
+
+                if stock < 0:
+                    raise ValueError
+
+            except ValueError:
+                await message.answer(
+                    "Enter a valid stock number or type /skip."
+                )
+                return
 
         task["data"]["stock"] = stock
         task["step"] = "product_image"
+
         await message.answer(
+            "📦 Stock saved!\n\n"
             "Send product image now, or type /skip."
         )
 
+    # EDIT PRODUCT
     elif step == "edit_product":
         field = task["field"]
 
-        try:
-            if field == "price":
-                value = float(value)
-                if value < 0:
+        if field == "stock":
+            if value.lower() == "/skip":
+                new_value = None
+            else:
+                try:
+                    new_value = int(value)
+                    if new_value < 0:
+                        raise ValueError
+                except ValueError:
+                    await message.answer(
+                        "Enter a valid stock number or type /skip."
+                    )
+                    return
+
+        elif field == "price":
+            try:
+                new_value = float(value)
+                if new_value < 0:
                     raise ValueError
-            elif field == "stock":
-                value = int(value)
-                if value < 0:
-                    raise ValueError
-        except ValueError:
-            await message.answer("Enter a valid value.")
+            except ValueError:
+                await message.answer("Enter a valid price.")
+                return
+
+        elif field in ("name", "description"):
+            new_value = value
+
+        else:
+            await message.answer("Invalid field.")
             return
 
         with db() as con:
             con.execute(
                 f"UPDATE products SET {field}=? WHERE id=?",
-                (value, task["id"])
+                (new_value, task["id"])
             )
 
         pending.pop(uid, None)
+
         await message.answer(
             "✅ Product updated successfully!",
             reply_markup=admin_keyboard()
         )
 
 
-# CANCEL
-@dp.message(Command("cancel"))
-async def cancel(message: Message):
-    if not is_admin(message.from_user.id):
-        return
+# ---------------- MAIN ----------------
 
-    pending.pop(message.from_user.id, None)
-    await message.answer(
-        "Action cancelled.",
-        reply_markup=admin_keyboard()
-    )
-
-
-# START BOT
 async def main():
     init_db()
+
     print("Starting Dynamic Store Bot...")
 
     try:
         me = await bot.get_me()
         print(f"Connected: @{me.username}")
+
         await dp.start_polling(bot)
+
     finally:
         await bot.session.close()
 

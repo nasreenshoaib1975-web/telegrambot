@@ -201,7 +201,7 @@ def user_orders(user_id):
 def home_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
-            text="🛍 View Products", callback_data="products"
+            text="🛒 View Products", callback_data="products"
         )],
         [
             InlineKeyboardButton(
@@ -307,7 +307,7 @@ async def show_collections(callback: CallbackQuery):
     )])
 
     await callback.message.answer(
-        "🛍 OUR COLLECTIONS\n\nSelect a collection:",
+        "🎉 OUR COLLECTIONS\n\nSelect a collection:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
     )
     await callback.answer()
@@ -345,7 +345,7 @@ async def open_collection(callback: CallbackQuery):
             continue
 
         buttons.append([InlineKeyboardButton(
-            text=f"🛍 {product['name']} - ${price:.2f}",
+            text=f"👉 {product['name']} - ${price:.2f}",
             callback_data=f"product:{product['id']}",
         )])
 
@@ -399,7 +399,7 @@ async def product_details(callback: CallbackQuery):
         return
 
     caption = (
-        f"🛍 {product['name']}\n\n"
+        f"✨ {product['name']}\n\n"
         f"{product.get('description', '')}\n\n"
         f"💵 Price: ${price:.2f}\n"
         f"🚚 Delivery: {product.get('delivery_time', 'To be confirmed')}\n"

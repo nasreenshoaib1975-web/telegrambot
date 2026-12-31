@@ -38,7 +38,7 @@ logging.basicConfig(level=logging.INFO)
 DB = "store.db"
 pending = {}
 checkout_pending = {}
-PAYMENT_JSON = Path(__file__).resolve().parent / "payments.json"
+PAYMENT_JSON = Path(__file__).resolve().parent / "payment.json"
 
 
 # ---------------- DATABASE ----------------
@@ -90,6 +90,30 @@ def init_db():
                 FOREIGN KEY(product_id) REFERENCES products(id) ON DELETE SET NULL
             )
         """)
+
+        # Migration: add checkout columns to an existing orders table.
+        # CREATE TABLE IF NOT EXISTS does not update tables created by older bot versions.
+        order_columns = {
+            row[1] for row in con.execute("PRAGMA table_info(orders)").fetchall()
+        }
+        order_migrations = {
+            "user_id": "INTEGER NOT NULL DEFAULT 0",
+            "username": "TEXT DEFAULT ''",
+            "customer_name": "TEXT NOT NULL DEFAULT ''",
+            "product_id": "INTEGER",
+            "product_name": "TEXT NOT NULL DEFAULT ''",
+            "unit_price": "REAL NOT NULL DEFAULT 0",
+            "payment_method": "TEXT NOT NULL DEFAULT ''",
+            "payment_address": "TEXT NOT NULL DEFAULT ''",
+            "status": "TEXT NOT NULL DEFAULT 'pending'",
+            "proof_file_id": "TEXT DEFAULT ''",
+            "created_at": "TEXT NOT NULL DEFAULT ''",
+        }
+        for column_name, column_definition in order_migrations.items():
+            if column_name not in order_columns:
+                con.execute(
+                    f"ALTER TABLE orders ADD COLUMN {column_name} {column_definition}"
+                )
 
         # Migration: allow NULL stock in existing databases
         columns = con.execute(
